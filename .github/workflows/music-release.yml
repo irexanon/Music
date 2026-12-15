@@ -1,0 +1,185 @@
+name: Music Auto-Sync & Release
+
+on:
+  schedule:
+    - cron: "0 */6 * * *" # Check upstream every 6 hours
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: "Upstream vivizzz007/vivi-music tag or branch to build (blank = latest release)"
+        required: false
+        default: ""
+      force:
+        description: "Force rebuild even if this tag is already released"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: music-release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      should_build: ${{ steps.resolve.outputs.should_build }}
+    steps:
+      - name: Check upstream release vs Music releases
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.upstream_tag }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            tag="$INPUT_TAG"
+          else
+            tag=$(gh release view --repo vivizzz007/vivi-music --json tagName -q .tagName)
+          fi
+
+          should_build=false
+          if [ "$FORCE" = "true" ]; then
+            should_build=true
+          elif ! gh release view "$tag" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            should_build=true
+          fi
+
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "should_build=$should_build" >> "$GITHUB_OUTPUT"
+          echo "Resolved upstream tag: $tag | should_build=$should_build"
+
+  build_apks:
+    name: Build (${{ matrix.name }})
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - flavor: foss
+            name: Universal FOSS
+            task: assembleUniversalFossRelease
+            releaseDir: app/build/outputs/apk/universalFoss/release/
+            artifactFile: Music-universal-foss.apk
+          - flavor: gms
+            name: Universal GMS
+            task: assembleUniversalGmsRelease
+            releaseDir: app/build/outputs/apk/universalGms/release/
+            artifactFile: Music-universal-gms.apk
+    steps:
+      - name: Checkout upstream vivizzz007/vivi-music at ${{ needs.check.outputs.tag }}
+        uses: actions/checkout@v4
+        with:
+          repository: vivizzz007/vivi-music
+          ref: ${{ needs.check.outputs.tag }}
+          submodules: recursive
+
+      - name: Checkout Music patch overlay
+        uses: actions/checkout@v4
+        with:
+          path: .overlay
+
+      - name: Apply Music patch overlay
+        run: |
+          bash .overlay/custom/apply.sh .
+          rm -rf .overlay
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          java-version: "21"
+          distribution: "temurin"
+
+      - name: Set Up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-disabled: true
+
+      - name: Setup FFTW for Android
+        uses: ./.github/actions/setup-fftw
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Generate fallback keystore
+        run: |
+          mkdir -p ~/.android
+          if [ ! -f ~/.android/debug.keystore ]; then
+            keytool -genkey -v \
+              -keystore ~/.android/debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Build Release APK
+        env:
+          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+          LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
+          VIVI_GITHUB_CLIENT_ID: ${{ secrets.VIVI_GITHUB_CLIENT_ID }}
+          VIVI_GITHUB_CLIENT_SECRET: ${{ secrets.VIVI_GITHUB_CLIENT_SECRET }}
+        run: ./gradlew ${{ matrix.task }} --no-configuration-cache --console=plain --warning-mode summary -x lint --max-workers=4
+
+      - name: Sign APK (custom keystore if configured)
+        id: sign_apk
+        if: secrets.KEYSTORE != ''
+        uses: ilharp/sign-android-release@v2.0.0
+        with:
+          releaseDir: ${{ matrix.releaseDir }}
+          signingKey: ${{ secrets.KEYSTORE }}
+          keyAlias: ${{ secrets.KEY_ALIAS }}
+          keyStorePassword: ${{ secrets.KEYSTORE_PASSWORD }}
+          keyPassword: ${{ secrets.KEY_PASSWORD }}
+          buildToolsVersion: 35.0.0
+
+      - name: Stage Artifact
+        run: |
+          mkdir -p staged_artifact
+          if [ -n "${{ steps.sign_apk.outputs.signedFile }}" ]; then
+            cp "${{ steps.sign_apk.outputs.signedFile }}" "staged_artifact/${{ matrix.artifactFile }}"
+          else
+            apk=$(find "${{ matrix.releaseDir }}" -maxdepth 1 -name '*.apk' | head -1)
+            cp "$apk" "staged_artifact/${{ matrix.artifactFile }}"
+          fi
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-${{ matrix.flavor }}
+          path: staged_artifact/${{ matrix.artifactFile }}
+          retention-days: 1
+
+  publish:
+    needs: [check, build_apks]
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download FOSS APK
+        uses: actions/download-artifact@v4
+        with:
+          name: apk-foss
+          path: release-out
+
+      - name: Download GMS APK
+        uses: actions/download-artifact@v4
+        with:
+          name: apk-gms
+          path: release-out
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.check.outputs.tag }}
+          name: Music ${{ needs.check.outputs.tag }}
+          body: |
+            Automated **Music** release synced from upstream `vivizzz007/vivi-music` `${{ needs.check.outputs.tag }}`.
+          files: release-out/*
