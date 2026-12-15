@@ -129,9 +129,20 @@ jobs:
           VIVI_GITHUB_CLIENT_SECRET: ${{ secrets.VIVI_GITHUB_CLIENT_SECRET }}
         run: ./gradlew ${{ matrix.task }} --no-configuration-cache --console=plain --warning-mode summary -x lint --max-workers=4
 
+      - name: Check signing keystore
+        id: check_keystore
+        env:
+          KEYSTORE_DATA: ${{ secrets.KEYSTORE }}
+        run: |
+          if [ -n "$KEYSTORE_DATA" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Sign APK (custom keystore if configured)
         id: sign_apk
-        if: secrets.KEYSTORE != ''
+        if: steps.check_keystore.outputs.enabled == 'true'
         uses: ilharp/sign-android-release@v2.0.0
         with:
           releaseDir: ${{ matrix.releaseDir }}
@@ -144,7 +155,7 @@ jobs:
       - name: Stage Artifact
         run: |
           mkdir -p staged_artifact
-          if [ -n "${{ steps.sign_apk.outputs.signedFile }}" ]; then
+          if [ "${{ steps.check_keystore.outputs.enabled }}" = "true" ] && [ -n "${{ steps.sign_apk.outputs.signedFile }}" ]; then
             cp "${{ steps.sign_apk.outputs.signedFile }}" "staged_artifact/${{ matrix.artifactFile }}"
           else
             apk=$(find "${{ matrix.releaseDir }}" -maxdepth 1 -name '*.apk' | head -1)
