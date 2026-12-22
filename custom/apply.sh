@@ -267,8 +267,12 @@ for line_pat in (
 ):
     dd = re.sub(line_pat, '', dd, count=1, flags=re.MULTILINE)
 
-# Remove entire top icons Row (Star Repo, Update, Changelog, Share App)
-dd = remove_call_containing(dd, "Row", 'contentDescription = "Star Repo"')
+# Remove entire top icons row/group (Star Repo, Update, Changelog, Share App)
+if re.search(r'\bExpressiveConnectedButtonGroup\s*\(', dd):
+    dd = remove_call_containing(dd, "ExpressiveConnectedButtonGroup", 'contentDescription = "Star Repo"')
+elif re.search(r'\bRow\s*\(', dd):
+    dd = remove_call_containing(dd, "Row", 'contentDescription = "Star Repo"')
+dd = dd.replace("        // --- 0. Connected Top Actions Row ---\n", "", 1)
 dd = dd.replace("        // --- 0. Chrome-like Top Icons Row with Circular Backgrounds ---\n", "", 1)
 dd = re.sub(r'^[ \t]*Spacer\(modifier = Modifier\.height\(4\.dp\)\)\n', '', dd, count=1, flags=re.MULTILINE)
 
