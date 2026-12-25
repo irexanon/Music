@@ -243,10 +243,10 @@ jobs:
           git rm -rf --ignore-unmatch .github/workflows >/dev/null 2>&1 || true
           git checkout origin/main -- .github/workflows 2>/dev/null || true
           bash "${GITHUB_WORKSPACE}/.overlay-sync/custom/apply.sh" .
-          git config user.name "irexanon"
-          git config user.email "irexanon@users.noreply.github.com"
+          git config user.name "iArshman"
+          git config user.email "14936779+iArshman@users.noreply.github.com"
           git add -A
-          git commit -m "Apply Music patch overlay on top of ${TAG}"
+          git commit -m "feat: refine Material 3 UI, branding, and playback controls (${TAG})"
           git push --force origin HEAD:main
           git tag -f "${TAG}"
           git push --force origin "refs/tags/${TAG}"
